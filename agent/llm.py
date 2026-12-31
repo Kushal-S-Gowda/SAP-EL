@@ -33,14 +33,36 @@ class OllamaClient:
         except (urllib.error.URLError, TimeoutError, OSError):
             return False
 
+    def resolve_model(self) -> str:
+        """If the configured model lacks an explicit tag (e.g. 'llama3.2'), match an installed variant."""
+        if ":" in self.model:
+            return self.model
+        try:
+            with urllib.request.urlopen(
+                f"{self.base_url}/api/tags", timeout=3
+            ) as response:
+                data = json.loads(response.read().decode("utf-8"))
+                names = [m.get("name", "") for m in data.get("models", [])]
+                if self.model in names:
+                    return self.model
+                for name in names:
+                    if name.startswith(f"{self.model}:"):
+                        return name
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+        return self.model
+
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         payload = {
-            "model": self.model,
+            "model": self.resolve_model(),
             "messages": messages,
             "stream": False,
         }
         if tools:
             payload["tools"] = tools
+        else:
+            payload["format"] = "json"
+            payload["options"] = {"num_ctx": 2048, "num_predict": 220, "temperature": 0.2}
         data = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             f"{self.base_url}/api/chat",

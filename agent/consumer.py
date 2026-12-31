@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -53,6 +54,23 @@ def process_claimed(agent: InvestigationAgent, claimed: dict) -> None:
         mark_failed(investigation_id, str(error))
 
 
+def _worker_loop(agent: InvestigationAgent, stop_event: threading.Event) -> None:
+    """Process queued investigations on a background thread so Kafka polling never stalls."""
+    while not stop_event.is_set():
+        try:
+            claimed_rows = claim_pending(limit=2)
+            if not claimed_rows:
+                stop_event.wait(2.0)
+                continue
+            for claimed in claimed_rows:
+                if stop_event.is_set():
+                    break
+                process_claimed(agent, claimed)
+        except Exception:
+            logger.exception("Investigation worker loop failed")
+            stop_event.wait(2.0)
+
+
 def main() -> None:
     logging.basicConfig(
         level=config.LOG_LEVEL,
@@ -60,12 +78,13 @@ def main() -> None:
     )
     apply_schema()
     agent = InvestigationAgent()
+    resolved_model = agent.llm.resolve_model()
     logger.info(
-        "Stock Event Investigation Agent consuming %s as group %s (LLM=%s %s)",
+        "Stock event explanation agent consuming %s as group %s (LLM=%s %s)",
         config.STOCK_EVENTS_TOPIC,
         config.AGENT_CONSUMER_GROUP,
         config.AI_PROVIDER,
-        config.OLLAMA_MODEL,
+        resolved_model,
     )
     if not agent.llm.is_available():
         logger.warning(
@@ -73,6 +92,15 @@ def main() -> None:
             "investigations remain PENDING/FAILED until the model is available.",
             config.OLLAMA_BASE_URL,
         )
+
+    stop_event = threading.Event()
+    worker = threading.Thread(
+        target=_worker_loop,
+        args=(agent, stop_event),
+        name="rtsed-investigation-worker",
+        daemon=True,
+    )
+    worker.start()
 
     consumer = KafkaConsumer(
         config.STOCK_EVENTS_TOPIC,
@@ -82,13 +110,15 @@ def main() -> None:
         auto_offset_reset="earliest",
         value_deserializer=lambda raw: json.loads(raw.decode("utf-8")),
         key_deserializer=lambda raw: raw.decode("utf-8") if raw else None,
-        consumer_timeout_ms=2000,
+        consumer_timeout_ms=1000,
     )
 
     try:
         while True:
             try:
+                polled_any = False
                 for message in consumer:
+                    polled_any = True
                     event = message.value
                     if not isinstance(event, dict):
                         logger.warning("Skipping non-JSON event payload")
@@ -101,18 +131,15 @@ def main() -> None:
                         logger.exception(
                             "Could not enqueue investigation; Kafka offset was not committed"
                         )
+                if not polled_any:
+                    time.sleep(0.5)
             except Exception:
                 logger.exception("Kafka poll failed; retrying")
-
-            try:
-                for claimed in claim_pending():
-                    process_claimed(agent, claimed)
-            except Exception:
-                logger.exception("Investigation worker loop failed")
-            time.sleep(1)
+                time.sleep(1.0)
     except KeyboardInterrupt:
         logger.info("Stopped by user")
     finally:
+        stop_event.set()
         consumer.close()
 
 

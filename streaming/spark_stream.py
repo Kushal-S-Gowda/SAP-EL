@@ -104,6 +104,7 @@ raw_stream = (
     .option("kafka.bootstrap.servers", KAFKA_SERVER)
     .option("subscribe", INPUT_TOPIC)
     .option("startingOffsets", "earliest")
+    .option("failOnDataLoss", "false")
     .load()
 )
 

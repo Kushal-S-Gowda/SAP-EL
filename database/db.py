@@ -19,6 +19,7 @@ def connect():
         dbname=config.POSTGRES_DB,
         user=config.POSTGRES_USER,
         password=config.POSTGRES_PASSWORD,
+        connect_timeout=5,
     )
 
 

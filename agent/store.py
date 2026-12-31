@@ -77,10 +77,14 @@ def claim_pending(limit: int = 5) -> list[dict]:
                 SELECT investigation_id, event_id, symbol, event_type,
                        event_start, event_end
                 FROM ai_investigations
-                WHERE investigation_status IN ('PENDING', 'FAILED')
+                WHERE investigation_status = 'PENDING'
                    OR (
                         investigation_status = 'PROCESSING'
                         AND updated_at < NOW() - INTERVAL '10 minutes'
+                   )
+                   OR (
+                        investigation_status = 'FAILED'
+                        AND updated_at < NOW() - INTERVAL '5 minutes'
                    )
                 ORDER BY
                     CASE
@@ -88,6 +92,7 @@ def claim_pending(limit: int = 5) -> list[dict]:
                         WHEN investigation_status = 'PROCESSING' THEN 1
                         ELSE 2
                     END,
+                    event_start DESC,
                     investigation_id DESC
                 LIMIT %s
                 FOR UPDATE SKIP LOCKED

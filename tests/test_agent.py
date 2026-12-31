@@ -32,26 +32,20 @@ def test_unknown_tool_is_rejected():
     assert "Unknown tool" in result["error"]
 
 
-def test_agent_uses_tools_then_final_json():
+def test_agent_uses_tools_then_final_json(monkeypatch):
+    monkeypatch.setattr(
+        "agent.orchestrator._run_default_tools",
+        lambda event: [
+            {
+                "step": "default",
+                "tool": "calculate_price_movement",
+                "arguments": {"window": 15},
+                "result": {"percent_change": 2.0},
+            }
+        ],
+    )
     llm = _FakeLLM(
         [
-            {
-                "tool_calls": [
-                    {
-                        "function": {
-                            "name": "assess_event_severity",
-                            "arguments": {
-                                "event_metrics": {
-                                    "event_type": "PRICE_SPIKE",
-                                    "price_change_percent": 2.0,
-                                    "volume": 5000,
-                                    "volume_ratio": 1.2,
-                                }
-                            },
-                        }
-                    }
-                ]
-            },
             {
                 "content": (
                     '{"investigation_summary":"Spark detected a price spike. '
@@ -72,7 +66,7 @@ def test_agent_uses_tools_then_final_json():
     )
     assert result["severity"] == "MEDIUM"
     assert result["confidence"] == "MEDIUM"
-    assert result["evidence"]["tool_trace"][0]["tool"] == "assess_event_severity"
+    assert result["evidence"]["severity"]["severity"] == "MEDIUM"
     assert "news" not in result["investigation_summary"].lower() or "no news" in result[
         "investigation_summary"
     ].lower()
